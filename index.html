@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>맞춤형 흔들기 & 버튼 랜덤 뽑기</title>
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+            box-sizing: border-box;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #f4f4f9;
+            color: #333;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 360px;
+            background: white;
+            padding: 25px;
+            border-radius: 16px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            text-align: center;
+        }
+
+        .input-group {
+            margin-bottom: 15px;
+            text-align: left;
+        }
+
+        label {
+            display: block;
+            font-size: 0.9rem;
+            font-weight: bold;
+            margin-bottom: 6px;
+            color: #555;
+        }
+
+        input {
+            width: 100%;
+            padding: 12px;
+            font-size: 1rem;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            box-sizing: border-box;
+        }
+
+        button {
+            width: 100%;
+            padding: 15px;
+            font-size: 1.1rem;
+            font-weight: bold;
+            border: none;
+            border-radius: 10px;
+            background-color: #007bff;
+            color: white;
+            cursor: pointer;
+            margin-top: 10px;
+            transition: transform 0.1s ease, background-color 0.2s ease, opacity 0.2s ease;
+        }
+
+        button:active:not(:disabled) {
+            transform: scale(0.97);
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        button.pick-btn {
+            background-color: #28a745;
+            font-size: 1.2rem;
+            padding: 16px;
+            margin-top: 15px;
+        }
+
+        button.pick-btn:hover:not(:disabled) {
+            background-color: #218838;
+        }
+
+        button.secondary {
+            background-color: #6c757d;
+            font-size: 0.9rem;
+            padding: 10px;
+            margin-top: 12px;
+        }
+
+        #number {
+            font-size: 6.5rem;
+            font-weight: bold;
+            margin: 20px 0;
+            color: #007bff;
+            transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), color 0.2s ease;
+            user-select: none;
+        }
+
+        /* 돌아가는 중 스타일 */
+        #number.rolling {
+            color: #adb5bd;
+            transform: scale(0.95);
+        }
+
+        /* 최종 당첨 확정 스타일 */
+        #number.winner {
+            color: #e63946;
+            transform: scale(1.2);
+        }
+
+        #status {
+            color: #666;
+            font-size: 0.95rem;
+            line-height: 1.4;
+            margin-bottom: 5px;
+            min-height: 1.4em;
+        }
+
+        .info-badge {
+            display: inline-block;
+            background: #e9ecef;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            color: #495057;
+            margin-bottom: 10px;
+            word-break: keep-all;
+        }
+
+        .hidden {
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container">
+        <!-- 1. 설정 화면 -->
+        <div id="setupScreen">
+            <h2>숫자 뽑기 설정</h2>
+            <div class="input-group">
+                <label for="maxNum">1부터 몇까지 뽑을까요?</label>
+                <input type="number" id="maxNum" value="45" min="1" placeholder="예: 45">
+            </div>
+            <div class="input-group">
+                <label for="excludeNums">제외할 숫자 (쉼표나 띄어쓰기로 구분)</label>
+                <input type="text" id="excludeNums" placeholder="예: 3, 7, 13 (없으면 비워두기)">
+            </div>
+            <button id="startBtn">설정 완료 및 시작</button>
+            <p id="errorMsg" style="color: #dc3545; font-size: 0.9rem; margin-top: 10px;"></p>
+        </div>
+
+        <!-- 2. 뽑기 화면 -->
+        <div id="shakeScreen" class="hidden">
+            <p id="status">📱 핸드폰을 흔들거나 버튼을 누르세요!</p>
+            <div id="number">?</div>
+            <div id="rangeInfo" class="info-badge"></div>
+            <button id="pickBtn" class="pick-btn">🎲 숫자 뽑기</button>
+            <button id="resetBtn" class="secondary">설정 다시 하기</button>
+        </div>
+    </div>
+
+    <script>
+        const setupScreen = document.getElementById('setupScreen');
+        const shakeScreen = document.getElementById('shakeScreen');
+        const maxNumInput = document.getElementById('maxNum');
+        const excludeNumsInput = document.getElementById('excludeNums');
+        const startBtn = document.getElementById('startBtn');
+        const pickBtn = document.getElementById('pickBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const errorMsg = document.getElementById('errorMsg');
+        const numberEl = document.getElementById('number');
+        const statusEl = document.getElementById('status');
+        const rangeInfoEl = document.getElementById('rangeInfo');
+
+        let validCandidates = [];
+        let isListening = false;
+        let rollState = 'idle'; // 'idle' (대기) | 'shaking' (계속 흔드는 중) | 'stopping' (감속 정지 중)
+        let rollTimeout = null;
+        let stopDetectTimeout = null;
+        let previousShown = null;
+
+        const SHAKE_THRESHOLD = 16;   // 흔들기 감지 민감도 (연속 흔들기를 위해 살짝 낮춤)
+        const STOP_DELAY_MS = 350;    // 이 시간(0.35초) 동안 흔들림이 없으면 멈춘 것으로 간주
+
+        // 후보 숫자 배열 생성 함수
+        function prepareCandidates() {
+            const max = parseInt(maxNumInput.value, 10);
+            if (isNaN(max) || max < 1) {
+                return { error: '최대 숫자는 1 이상의 정수를 입력해주세요.' };
+            }
+
+            const rawExclude = excludeNumsInput.value.trim();
+            const excludeSet = new Set();
+
+            if (rawExclude.length > 0) {
+                const tokens = rawExclude.split(/[\s,]+/);
+                for (const token of tokens) {
+                    const parsed = parseInt(token, 10);
+                    if (!isNaN(parsed)) {
+                        excludeSet.add(parsed);
+                    }
+                }
+            }
+
+            const candidates = [];
+            for (let i = 1; i <= max; i++) {
+                if (!excludeSet.has(i)) {
+                    candidates.push(i);
+                }
+            }
+
+            if (candidates.length === 0) {
+                return { error: '뽑을 수 있는 숫자가 하나도 남지 않았습니다. 제외 숫자를 줄여주세요.' };
+            }
+
+            const appliedExcludes = Array.from(excludeSet)
+                .filter(n => n >= 1 && n <= max)
+                .sort((a, b) => a - b);
+
+            return { candidates, max, appliedExcludes };
+        }
+
+        // 직전 숫자와 겹치지 않는 랜덤 후보 반환
+        function getNextDisplayNumber() {
+            if (validCandidates.length === 1) return validCandidates[0];
+            let displayNum;
+            do {
+                displayNum = validCandidates[Math.floor(Math.random() * validCandidates.length)];
+            } while (displayNum === previousShown);
+            previousShown = displayNum;
+            return displayNum;
+        }
+
+        // 1단계: 흔드는 동안 빠르게 숫자 계속 회전
+        function startContinuousRoll() {
+            if (validCandidates.length === 0) return;
+
+            rollState = 'shaking';
+            pickBtn.disabled = true;
+            resetBtn.disabled = true;
+            statusEl.textContent = '🌪️ 흔드는 중! 멈추면 숫자가 결정됩니다...';
+            numberEl.classList.remove('winner');
+            numberEl.classList.add('rolling');
+
+            function fastLoop() {
+                if (rollState !== 'shaking') return;
+
+                numberEl.textContent = getNextDisplayNumber();
+                if (navigator.vibrate) {
+                    navigator.vibrate(15);
+                }
+
+                rollTimeout = setTimeout(fastLoop, 45);
+            }
+
+            clearTimeout(rollTimeout);
+            fastLoop();
+        }
+
+        // 2단계: 흔들기를 멈췄을 때(또는 버튼 클릭 시) 서서히 감속하며 최종 당첨
+        function startDeceleration() {
+            if (validCandidates.length === 0) return;
+
+            clearTimeout(rollTimeout);
+            clearTimeout(stopDetectTimeout);
+
+            rollState = 'stopping';
+            pickBtn.disabled = true;
+            resetBtn.disabled = true;
+            statusEl.textContent = '두구두구두구...';
+            numberEl.classList.remove('winner');
+            numberEl.classList.add('rolling');
+
+            const finalIndex = Math.floor(Math.random() * validCandidates.length);
+            const finalNumber = validCandidates[finalIndex];
+
+            // 감속 단계 횟수 (12번 느려지며 정지)
+            const totalSteps = validCandidates.length === 1 ? 1 : 12;
+            let currentStep = 0;
+
+            function slowTick() {
+                currentStep++;
+
+                if (currentStep >= totalSteps) {
+                    numberEl.textContent = finalNumber;
+                    numberEl.classList.remove('rolling');
+                    numberEl.classList.add('winner');
+                    statusEl.textContent = '🎉 당첨! 다시 흔들거나 버튼을 누르세요';
+
+                    if (navigator.vibrate) {
+                        navigator.vibrate([100, 50, 200]);
+                    }
+
+                    rollState = 'idle';
+                    pickBtn.disabled = false;
+                    resetBtn.disabled = false;
+                    return;
+                }
+
+                numberEl.textContent = getNextDisplayNumber();
+                if (navigator.vibrate) {
+                    navigator.vibrate(15);
+                }
+
+                const progress = currentStep / totalSteps;
+                const delay = 60 + Math.pow(progress, 2.5) * 400; // 60ms -> 460ms로 감속
+                rollTimeout = setTimeout(slowTick, delay);
+            }
+
+            slowTick();
+        }
+
+        // 가속도 센서 감지
+        function handleMotion(event) {
+            if (shakeScreen.classList.contains('hidden')) return;
+
+            const acc = event.accelerationIncludingGravity;
+            if (!acc) return;
+
+            const totalAcceleration = Math.sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z);
+
+            if (totalAcceleration > SHAKE_THRESHOLD) {
+                // 대기 중이거나 감속 중일 때 다시 흔들면 연속 회전 시작
+                if (rollState !== 'shaking') {
+                    startContinuousRoll();
+                }
+
+                // 흔들림이 감지될 때마다 '정지 판정 타이머'를 계속 연장
+                clearTimeout(stopDetectTimeout);
+                stopDetectTimeout = setTimeout(() => {
+                    if (rollState === 'shaking') {
+                        startDeceleration();
+                    }
+                }, STOP_DELAY_MS);
+            }
+        }
+
+        // 뽑기 화면 전환 및 센서 등록
+        function enterPickMode(sensorEnabled) {
+            if (sensorEnabled && !isListening) {
+                window.addEventListener('devicemotion', handleMotion);
+                isListening = true;
+            }
+            statusEl.textContent = sensorEnabled
+                ? '📱 핸드폰을 흔들거나 버튼을 누르세요!'
+                : '👇 아래 버튼을 눌러 숫자를 뽑으세요!';
+            setupScreen.classList.add('hidden');
+            shakeScreen.classList.remove('hidden');
+            numberEl.classList.remove('rolling', 'winner');
+            numberEl.textContent = '?';
+            rollState = 'idle';
+        }
+
+        // 시작 버튼 클릭
+        startBtn.addEventListener('click', async () => {
+            errorMsg.textContent = '';
+            const result = prepareCandidates();
+
+            if (result.error) {
+                errorMsg.textContent = result.error;
+                return;
+            }
+
+            validCandidates = result.candidates;
+            const excludeText = result.appliedExcludes.length > 0
+                ? `제외: ${result.appliedExcludes.join(', ')}`
+                : '제외 없음';
+            rangeInfoEl.textContent = `범위: 1 ~ ${result.max} (${excludeText})`;
+
+            if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+                try {
+                    const permission = await DeviceMotionEvent.requestPermission();
+                    enterPickMode(permission === 'granted');
+                } catch (error) {
+                    enterPickMode(false);
+                }
+            } else {
+                enterPickMode(true);
+            }
+        });
+
+        // 수동 뽑기 버튼 클릭 (누르면 바로 감속 추첨 시작)
+        pickBtn.addEventListener('click', () => {
+            if (rollState !== 'idle') return;
+            startDeceleration();
+        });
+
+        // 설정 다시 하기 버튼
+        resetBtn.addEventListener('click', () => {
+            if (rollState !== 'idle') return;
+            clearTimeout(rollTimeout);
+            clearTimeout(stopDetectTimeout);
+            shakeScreen.classList.add('hidden');
+            setupScreen.classList.remove('hidden');
+        });
+    </script>
+</body>
+
+</html>
